@@ -1,0 +1,37 @@
+{
+  // TypeScript 编译器配置项
+  "compilerOptions": {
+    // 编译输出的 JavaScript 目标语法版本；Node 22+ 原生支持 ES2024 特性
+    "target": "es2024",
+    // 指定生成的模块格式与模块解析规则；nodenext 会根据 package.json 的 "type" 和文件后缀自动匹配 Node 的 ESM / CJS 规则
+    "module": "nodenext",
+    // 模块解析策略，与 module: "nodenext" 配套使用，遵循 Node 的 exports/imports 及强制相对路径扩展名规则
+    "moduleResolution": "nodenext",
+    // 指定编译期可用的内置类型库；只保留 ES 标准库，排除浏览器 DOM 类型（Node API 类型由 @types/node 提供）
+    "lib": [
+      "es2024"
+    ],
+    // 显式指定自动加载的全局类型声明包，避免意外引入 node_modules/@types 下的无关类型
+    "types": [
+      "node"
+    ],
+    // 开启所有严格类型检查选项（如 strictNullChecks、noImplicitAny 等）
+    "strict": true,
+    // tsc 编译输出的 JavaScript 文件存放目录
+    "outDir": "dist",
+    // 源码根目录，控制 outDir 下输出目录的相对结构
+    "rootDir": "src",
+    // 强制显式区分类型导入（import type）与值导入，保证编译行为与 Node 原生类型擦除一致
+    "verbatimModuleSyntax": true,
+    // 禁止使用需要生成运行时代码的 TS 专属语法（如 enum、带代码的 namespace、参数属性），确保源码可直接被 Node 类型擦除运行
+    "erasableSyntaxOnly": true,
+    // 跳过 node_modules 中第三方 .d.ts 声明文件的类型检查，加快编译速度
+    "skipLibCheck": true,
+    // 编译输出 JS 时自动将相对导入中的 .ts 后缀重写为 .js，使源码既能被 Node 直接跑 .ts，也能编译后跑 dist/*.js
+    "rewriteRelativeImportExtensions": true
+  },
+  // 指定需要被 TypeScript 包含并编译/检查的文件或目录范围
+  "include": [
+    "src"
+  ]
+}

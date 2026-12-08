@@ -2,13 +2,79 @@
 
 仓库：[multica-ai/multica](https://github.com/multica-ai/multica)，快照 `main` @ `d24fa0daa9b8`。
 
-Multica 是人和 AI coding agent 共用的任务板，源码可自托管。服务端是 Go（`server/`），本机执行靠 daemon。
+**Multica 是面向人和 AI 编码 Agent 团队的任务协作平台**：把 Claude Code、Codex、Cursor、OpenCode 等现成工具接入共享任务板，让团队分配工作、跟踪执行并检查交付结果。源码可见，支持自托管。[官网](https://multica.ai/)
+
+产品说明补充于 **2026-12-08**，依据官方产品文档；第 1–4 节的源码分析仍对应本组研究在 2026-12-02 记录的 `d24fa0daa9b8` 快照。
 
 ## 项目定位与边界
 
 它解决的是任务从看板到本机 Agent 再回到任务结果的闭环：谁领取、在哪个 workspace、用哪个 runtime、检出哪份仓库、注入哪些 skill、跑完把状态和用量送回去。
 
 它不替代 Agent 自己的模型客户端，也不做 Magpie 那种订阅池 failover。认证和工单权限不在本篇。
+
+### 从用户角度看，它怎样工作
+
+以“修复导出接口超时”为例：
+
+1. 团队创建一个 Issue，写明问题、相关仓库和预期结果。
+2. 把 Issue 分配给已经配置好指令、Skills 和 Runtime 的 Agent，例如使用 Codex 的“后端开发 Agent”。
+3. Multica 创建一次 Run，进入队列；对应机器上的 daemon 领取后启动编码工具。
+4. 编码工具在执行机器上读代码、修改文件、运行命令，进度和结果写回原 Issue。
+5. 团队结合执行日志检查结果；代码交付的 diff 在关联的 Pull Request 中审查。
+
+任务描述、讨论、执行记录和交付结果因此关联到同一件工作上。一次 Run 结束后，团队还可以继续讨论、补充要求，再触发下一次执行。[执行流程](https://multica.ai/docs/how-multica-works)、[代码审查方式](https://multica.ai/docs/compare/worktree-managers)
+
+### 几个核心对象
+
+| 对象 | 在产品中的含义 |
+| --- | --- |
+| Workspace | 团队共享的范围，容纳成员、Agent、任务和配置；这里指产品工作空间。 |
+| Issue | 要完成的一件工作，保存描述、讨论、状态和历史。 |
+| Project | 把相关 Issue 组织起来，并关联仓库等执行资源。 |
+| Agent | 可复用的 AI 协作者配置，包括指令、模型、Skills 和执行环境；触发后才产生具体执行。 |
+| Runtime | 某台机器上的某种编码工具或自定义运行配置所代表的执行环境。 |
+| Run | Agent 的一次具体执行记录；一个 Issue 可以先后产生多次 Run。 |
+| Skill | 可以分配给多个 Agent 复用的工作方法和配套材料。 |
+
+其中 **Agent 是配置和身份，Run 是一次执行，Runtime 是执行环境**。一台同时装有 Claude Code 和 Codex 的电脑，可以由同一个 daemon 注册出多个 Runtime。[核心概念](https://multica.ai/docs/concepts)、[Daemon 与 Runtime 的区别](https://multica.ai/docs/daemon-runtimes#daemon-vs-runtime)
+
+### 产品由哪些部分组成
+
+服务端是 Go（`server/`），Web 使用 Next.js，桌面端使用 Electron，数据库是 PostgreSQL。连接到执行机器的 daemon 负责启动当地安装的编码工具。[官方仓库架构说明](https://github.com/multica-ai/multica#architecture)
+
+```mermaid
+flowchart TD
+    UI[Web / 桌面客户端] --> Server[Multica 服务端：任务与执行记录]
+    Server <--> DB[(PostgreSQL)]
+    Server <-->|领取任务、回报进度与结果| Daemon[执行机器上的 daemon]
+    Daemon --> CLI[Claude Code / Codex / 其他编码 CLI]
+    CLI --> Repo[任务工作目录与代码仓库]
+    CLI --> Model[该工具配置的模型服务]
+```
+
+官方提供托管云服务、桌面客户端和自托管部署。桌面端内置 daemon，可以连接云服务或自托管服务端；接入自己的执行机器时，需要先安装并登录相应的编码 CLI。[使用形态与前提](https://github.com/multica-ai/multica#get-started)
+
+### 怎样组织多个 Agent
+
+除了把不同 Issue 分配给不同 Agent，产品还提供几种协作方式：
+
+- **Squad**：把成员和 Agent 组成团队，由 Agent leader 协调工作。[Squads](https://multica.ai/docs/squads)
+- **Workflow**：按任务状态定义处理阶段和负责人，让工作在不同 Agent 或成员之间交接。[Workflows](https://multica.ai/docs/workflows)
+- **Autopilot**：用定时计划或 webhook 触发重复工作，例如依赖检查、问题分流和周期报告。[Autopilots](https://multica.ai/docs/autopilots)
+
+这些能力把协作落实在任务、负责人、触发条件和执行记录上；下文源码分析继续拆解其中 daemon 怎样领取并执行一次任务。
+
+### 与 Orca 的侧重点
+
+结合[上一篇 Orca 研究](./01-orca.md)和 [Multica 官方对比](https://multica.ai/docs/compare/worktree-managers)，可以这样理解两者的重点：
+
+| 维度 | Orca | Multica |
+| --- | --- | --- |
+| 工作组织 | 在工作台里托管多个 Agent 会话，围绕 pane、worktree 和 bot 组织执行。 | 在共享任务板里组织 Issue、Agent 和 Run，围绕任务跟踪进展。 |
+| 执行管理 | 通过统一的启动流程和工作区管理接住各类 CLI Agent。 | 通过服务端任务队列和机器上的 daemon 驱动编码工具。 |
+| 使用侧重点 | 开发者并行操作多个 Agent，查看终端、工作区和代码变化。 | 团队共享 Agent、执行机器和 Skills，分配工作并追踪交付。 |
+
+当需求是“几个人共同使用多种编码 Agent，把任务交给指定机器执行，并保留进展和结果”，Multica 的产品形态就比较贴近这个流程。
 
 ## 能力覆盖表
 
