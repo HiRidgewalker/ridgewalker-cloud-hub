@@ -1,0 +1,99 @@
+pipeline {
+    agent { label 'python-313' }
+
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        timestamps()
+    }
+
+    parameters {
+        string(name: 'GHCR_NAMESPACE', defaultValue: 'hiridgewalker', description: 'Lowercase GitHub user/org')
+        booleanParam(name: 'PUBLISH_IMAGE', defaultValue: false, description: 'Push to GHCR after build')
+        booleanParam(name: 'DEPLOY_ENABLED', defaultValue: false, description: 'Deploy after publishing (trusted main only)')
+        string(name: 'DEPLOY_HOST', defaultValue: '', description: 'Trusted production hostname or IPv4')
+    }
+
+    environment {
+        REGISTRY = 'ghcr.io'
+        SOURCE_URL = 'https://github.com/HiRidgewalker/ridgewalker-cloud-hub'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps { checkout scm }
+        }
+
+        stage('Prepare Version') {
+            steps {
+                script {
+                    if (!(params.GHCR_NAMESPACE ==~ /[a-z0-9]+(-[a-z0-9]+)*/)) {
+                        error('Invalid GHCR namespace')
+                    }
+                    if (params.DEPLOY_ENABLED && (!params.PUBLISH_IMAGE || !(params.DEPLOY_HOST ==~ /[A-Za-z0-9][A-Za-z0-9.-]*/))) {
+                        error('Deployment requires PUBLISH_IMAGE and a trusted hostname')
+                    }
+                    env.IMAGE_NAME = "ghcr.io/${params.GHCR_NAMESPACE}/jenkins-demo-backend"
+                    def commit = sh(script: 'git rev-parse HEAD | cut -c1-12', returnStdout: true).trim()
+                    env.IMAGE_TAG = "${commit}-${env.BUILD_NUMBER}"
+                }
+            }
+        }
+
+        stage('Test and Build Image') {
+            steps {
+                dir('the-jenkins-cicd-project/demo/python') {
+                    sh '''
+                        docker build --pull \
+                            --label "org.opencontainers.image.source=$SOURCE_URL" \
+                            -t "$IMAGE_NAME:$IMAGE_TAG" .
+                    '''
+                }
+            }
+        }
+
+        stage('Push Image') {
+            when { expression { params.PUBLISH_IMAGE } }
+            steps {
+                withCredentials([usernamePassword(
+                    credentialsId: 'ghcr-push',
+                    usernameVariable: 'GHCR_USER',
+                    passwordVariable: 'GHCR_TOKEN'
+                )]) {
+                    sh '''
+                        set +x
+                        export DOCKER_CONFIG="$(mktemp -d)"
+                        trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+                        printf '%s' "$GHCR_TOKEN" | docker login "$REGISTRY" -u "$GHCR_USER" --password-stdin
+                        docker push "$IMAGE_NAME:$IMAGE_TAG"
+                        docker logout "$REGISTRY"
+                    '''
+                }
+                sh 'printf "%s\\n" "$IMAGE_NAME:$IMAGE_TAG" > image-ref.txt'
+                archiveArtifacts artifacts: 'image-ref.txt', fingerprint: true
+            }
+        }
+
+        stage('Deploy') {
+            when { expression { params.DEPLOY_ENABLED && params.PUBLISH_IMAGE } }
+            steps {
+                sshagent(credentials: ['deploy-ssh']) {
+                    withCredentials([file(credentialsId: 'deploy-known-hosts', variable: 'KNOWN_HOSTS')]) {
+                        sh '''
+                            ssh -o BatchMode=yes -o ConnectTimeout=15 \
+                                -o StrictHostKeyChecking=yes \
+                                -o UserKnownHostsFile="$KNOWN_HOSTS" \
+                                "deploy@$DEPLOY_HOST" \
+                                "/opt/jenkins-demo/python/deploy.sh '$IMAGE_TAG'"
+                        '''
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        success { echo "Build succeeded: ${env.IMAGE_NAME}:${env.IMAGE_TAG}" }
+        failure { echo 'Build/publish/deployment failed; inspect stage logs.' }
+    }
+}

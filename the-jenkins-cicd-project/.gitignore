@@ -1,0 +1,12 @@
+.env
+app.env
+.env.tmp*
+.env.*.tmp
+.deploy.lock
+*.key
+*.pem
+__pycache__/
+.venv/
+node_modules/
+dist/
+image-ref.txt
