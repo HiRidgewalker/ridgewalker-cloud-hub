@@ -1,0 +1,60 @@
+services:
+  jenkins:
+    image: jenkins/jenkins:lts-jdk21
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - jenkins_home:/var/jenkins_home
+    networks: [ci]
+
+  python-agent:
+    build: ./agents
+    image: local/jenkins-build-agent:jdk21
+    init: true
+    restart: unless-stopped
+    command:
+      - -url
+      - http://jenkins:8080/
+      - -webSocket
+      - -secret
+      - "${PYTHON_AGENT_SECRET:-not-configured}"
+      - -name
+      - python-agent
+      - -workDir
+      - /home/jenkins/agent
+    group_add: ["${DOCKER_GID}"]
+    volumes:
+      - python_workspace:/home/jenkins/agent
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [ci]
+    depends_on: [jenkins]
+
+  frontend-agent:
+    image: local/jenkins-build-agent:jdk21
+    init: true
+    restart: unless-stopped
+    command:
+      - -url
+      - http://jenkins:8080/
+      - -webSocket
+      - -secret
+      - "${FRONTEND_AGENT_SECRET:-not-configured}"
+      - -name
+      - frontend-agent
+      - -workDir
+      - /home/jenkins/agent
+    group_add: ["${DOCKER_GID}"]
+    volumes:
+      - frontend_workspace:/home/jenkins/agent
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [ci]
+    depends_on: [jenkins]
+
+volumes:
+  jenkins_home:
+  python_workspace:
+  frontend_workspace:
+networks:
+  ci:
+    driver: bridge

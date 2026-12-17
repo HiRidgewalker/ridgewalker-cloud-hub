@@ -1,0 +1,11 @@
+{
+  "name": "jenkins-frontend-demo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "build": "node build.mjs"
+  },
+  "engines": { "node": ">=24 <25" }
+}

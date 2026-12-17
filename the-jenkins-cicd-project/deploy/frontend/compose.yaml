@@ -1,0 +1,6 @@
+services:
+  app:
+    image: "${IMAGE_NAME:?IMAGE_NAME required}:${IMAGE_TAG:?IMAGE_TAG required}"
+    restart: unless-stopped
+    ports:
+      - "3000:80"
